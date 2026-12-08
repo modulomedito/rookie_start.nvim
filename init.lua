@@ -339,6 +339,11 @@ vim.keymap.set("n", "go", '"0yi):!start <C-r>0<CR>', {
     desc = "Open link under cursor (Windows)",
 })
 
+-- Copy file path
+vim.keymap.set("n", "<leader>yf", ":let @+ = expand('%:p')<CR>", {
+    desc = "Copy file full path to system clipboard",
+})
+
 -- Date insert
 vim.keymap.set("ia", "xdt", function()
     return os.date("%Y-%m-%d-%u")
