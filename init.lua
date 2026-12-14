@@ -676,6 +676,8 @@ local git_refresh_group =
     vim.api.nvim_create_augroup("RkGitRefresh", { clear = true })
 local git_refresh_timer = nil -- timer id, nil means stopped
 local GIT_REFRESH_MS = 30 * 1000
+local git_fetch_running = false
+local refresh_git_workspace -- forward declaration (fetch completion redraws)
 
 local function is_ft(buf, ft)
     return vim.api.nvim_buf_is_valid(buf) and vim.bo[buf].filetype == ft
@@ -710,9 +712,41 @@ local function stop_git_refresh_timer()
     end
 end
 
-local function refresh_git_workspace()
+local function get_git_cmd_parts()
+    local ok, gg = pcall(require, "gitgraph")
+    local git_cmd = (ok and gg.config and gg.config.git_cmd) or "git"
+    return vim.split(git_cmd, "%s+", { trimempty = true })
+end
+
+-- Fetch remote refs in the background. Silent on failure (e.g. offline).
+-- On success, redraw the workspace so the graph picks up new commits, without
+-- triggering another fetch (trigger_fetch=false) to avoid a loop.
+local function fetch_repo(cwd)
+    if git_fetch_running then
+        return
+    end
+    git_fetch_running = true
+    local cmd = vim.list_extend(get_git_cmd_parts(), { "fetch", "--quiet" })
+    local job = vim.fn.jobstart(cmd, {
+        cwd = cwd,
+        on_exit = function(_, code)
+            vim.schedule(function()
+                git_fetch_running = false
+                if code == 0 then
+                    refresh_git_workspace(false)
+                end
+            end)
+        end,
+    })
+    if job <= 0 then
+        git_fetch_running = false
+    end
+end
+
+refresh_git_workspace = function(trigger_fetch)
     vim.schedule(function()
         local tab = vim.api.nvim_get_current_tabpage()
+        local cwd = vim.fn.getcwd()
         local has_fugitive = false
         for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
             local buf = vim.api.nvim_win_get_buf(win)
@@ -754,6 +788,9 @@ local function refresh_git_workspace()
         -- the next input event, so an unfocused window can look stale even
         -- though the buffers were already refreshed above.
         vim.cmd("redraw")
+        if trigger_fetch then
+            fetch_repo(cwd)
+        end
     end)
 end
 
@@ -764,7 +801,9 @@ local function sync_git_refresh_timer()
             if git_refresh_timer == nil then
                 git_refresh_timer = vim.fn.timer_start(
                     GIT_REFRESH_MS,
-                    refresh_git_workspace,
+                    function()
+                        refresh_git_workspace(true)
+                    end,
                     { ["repeat"] = -1 }
                 )
             end
