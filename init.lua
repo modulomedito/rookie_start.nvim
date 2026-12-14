@@ -670,6 +670,111 @@ vim.api.nvim_create_autocmd("FileType", {
     end,
 })
 
+-- Auto-refresh the Git workspace (fugitive + gitgraph) every 30s while the
+-- current tab contains a fugitive buffer.
+local git_refresh_group =
+    vim.api.nvim_create_augroup("RkGitRefresh", { clear = true })
+local git_refresh_timer = nil -- timer id, nil means stopped
+local GIT_REFRESH_MS = 30 * 1000
+
+local function is_ft(buf, ft)
+    return vim.api.nvim_buf_is_valid(buf) and vim.bo[buf].filetype == ft
+end
+
+local function is_fugitive(buf)
+    return is_ft(buf, "fugitive")
+        or (
+            vim.api.nvim_buf_is_valid(buf)
+            and vim.api.nvim_buf_get_name(buf):match("^fugitive://") ~= nil
+        )
+end
+
+-- Run fn with win focused, then restore the original window (autocmds fired by
+-- fugitive may switch windows themselves, so always restore if still valid).
+local function with_win(win, fn)
+    if not vim.api.nvim_win_is_valid(win) then
+        return
+    end
+    local saved = vim.api.nvim_get_current_win()
+    vim.api.nvim_set_current_win(win)
+    pcall(fn)
+    if vim.api.nvim_win_is_valid(saved) then
+        vim.api.nvim_set_current_win(saved)
+    end
+end
+
+local function stop_git_refresh_timer()
+    if git_refresh_timer ~= nil then
+        pcall(vim.fn.timer_stop, git_refresh_timer)
+        git_refresh_timer = nil
+    end
+end
+
+local function refresh_git_workspace()
+    vim.schedule(function()
+        local tab = vim.api.nvim_get_current_tabpage()
+        local has_fugitive = false
+        for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
+            local buf = vim.api.nvim_win_get_buf(win)
+            if is_fugitive(buf) then
+                has_fugitive = true
+                with_win(win, function()
+                    if
+                        vim.fn.exists("*fugitive#ReloadStatus") ~= 1
+                        or not pcall(vim.fn["fugitive#ReloadStatus"])
+                    then
+                        local view = vim.fn.winsaveview()
+                        if pcall(vim.cmd, "silent edit") then
+                            vim.fn.winrestview(view)
+                        end
+                    end
+                end)
+            elseif is_ft(buf, "gitgraph") then
+                with_win(win, function()
+                    local view = vim.fn.winsaveview()
+                    local ok = pcall(
+                        require("gitgraph").draw,
+                        {},
+                        { all = true, max_count = 5000 }
+                    )
+                    if ok then
+                        local b = vim.api.nvim_win_get_buf(win)
+                        if vim.api.nvim_buf_is_valid(b) then
+                            vim.bo[b].modified = false
+                        end
+                        pcall(vim.fn.winrestview, view)
+                    end
+                end)
+            end
+        end
+        if not has_fugitive then
+            stop_git_refresh_timer()
+        end
+    end)
+end
+
+local function sync_git_refresh_timer()
+    local tab = vim.api.nvim_get_current_tabpage()
+    for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
+        if is_fugitive(vim.api.nvim_win_get_buf(win)) then
+            if git_refresh_timer == nil then
+                git_refresh_timer = vim.fn.timer_start(
+                    GIT_REFRESH_MS,
+                    refresh_git_workspace,
+                    { ["repeat"] = -1 }
+                )
+            end
+            return
+        end
+    end
+    stop_git_refresh_timer()
+end
+
+vim.api.nvim_create_autocmd({ "BufEnter", "WinEnter", "TabEnter" }, {
+    group = git_refresh_group,
+    callback = sync_git_refresh_timer,
+})
+
 -- C/C++ Indentation
 local group_c = vim.api.nvim_create_augroup("RkC", {
     clear = true,
