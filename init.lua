@@ -750,6 +750,10 @@ local function refresh_git_workspace()
         if not has_fugitive then
             stop_git_refresh_timer()
         end
+        -- Force a screen flush. A terminal TUI otherwise defers redraws until
+        -- the next input event, so an unfocused window can look stale even
+        -- though the buffers were already refreshed above.
+        vim.cmd("redraw")
     end)
 end
 
