@@ -672,8 +672,7 @@ vim.api.nvim_create_autocmd("FileType", {
 
 -- Auto-refresh the Git workspace (fugitive + gitgraph) every 30s while the
 -- current tab contains a fugitive buffer.
-local git_refresh_group =
-    vim.api.nvim_create_augroup("RkGitRefresh", { clear = true })
+local git_refresh_group = vim.api.nvim_create_augroup("RkGitRefresh", { clear = true })
 local git_refresh_timer = nil -- timer id, nil means stopped
 local GIT_REFRESH_MS = 30 * 1000
 local git_fetch_running = false
@@ -766,11 +765,7 @@ refresh_git_workspace = function(trigger_fetch)
             elseif is_ft(buf, "gitgraph") then
                 with_win(win, function()
                     local view = vim.fn.winsaveview()
-                    local ok = pcall(
-                        require("gitgraph").draw,
-                        {},
-                        { all = true, max_count = 5000 }
-                    )
+                    local ok = pcall(require("gitgraph").draw, {}, { all = true, max_count = 5000 })
                     if ok then
                         local b = vim.api.nvim_win_get_buf(win)
                         if vim.api.nvim_buf_is_valid(b) then
@@ -799,13 +794,9 @@ local function sync_git_refresh_timer()
     for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
         if is_fugitive(vim.api.nvim_win_get_buf(win)) then
             if git_refresh_timer == nil then
-                git_refresh_timer = vim.fn.timer_start(
-                    GIT_REFRESH_MS,
-                    function()
-                        refresh_git_workspace(true)
-                    end,
-                    { ["repeat"] = -1 }
-                )
+                git_refresh_timer = vim.fn.timer_start(GIT_REFRESH_MS, function()
+                    refresh_git_workspace(true)
+                end, { ["repeat"] = -1 })
             end
             return
         end
