@@ -188,6 +188,10 @@ vim.keymap.set("n", "<C-j>", "<C-w><C-j>", {
 vim.keymap.set("n", "<C-k>", "<C-w><C-k>", {
     desc = "Move focus to upper window",
 })
+vim.keymap.set("n", "<C-s>", ":w<CR>", {
+    silent = true,
+    desc = "Save file",
+})
 
 -- Config editing
 vim.keymap.set("n", "<leader>vim", ":vs $MYVIMRC<CR>", {
@@ -1690,21 +1694,21 @@ add_lazy({
             mode = { "n", "v" },
             desc = "Convert full-width : ; to half-width :; ",
         },
+        -- {
+        --     "<M-S-f>",
+        --     function()
+        --         require("conform").format({
+        --             lsp_fallback = true,
+        --             async = false,
+        --             timeout_ms = 500,
+        --         })
+        --         vim.api.nvim_input("<Esc>")
+        --     end,
+        --     mode = { "n", "v" },
+        --     desc = "Format file or range (conform)",
+        -- },
         {
             "<M-S-f>",
-            function()
-                require("conform").format({
-                    lsp_fallback = true,
-                    async = false,
-                    timeout_ms = 500,
-                })
-                vim.api.nvim_input("<Esc>")
-            end,
-            mode = { "n", "v" },
-            desc = "Format file or range (conform)",
-        },
-        {
-            "<C-s>",
             function()
                 -- Save cursor position (display column, not byte column)
                 vim.cmd("normal! m6")
@@ -1740,7 +1744,7 @@ add_lazy({
             desc = "Format and save (conform); md/txt spacing",
         },
         {
-            "<C-s>",
+            "<M-S-f>",
             function()
                 -- Exit insert mode via feedkeys (process now so formatting runs in normal mode)
                 vim.api.nvim_feedkeys(
