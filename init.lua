@@ -896,6 +896,19 @@ local function apply_transparency()
     for _, group in ipairs(transparent_groups) do
         vim.api.nvim_set_hl(0, group, { bg = "none", ctermbg = "none" })
     end
+
+    -- Give nvim-tree its own opaque background so it is clearly distinct
+    -- from the transparent main buffer. Set here so it survives ColorScheme.
+    -- Covers the whole window incl. blank space below the file list.
+    local tree_bg = "#24283b" -- tokyonight bg_highlight
+    for _, group in ipairs({
+        "NvimTreeNormal",
+        "NvimTreeNormalNC",
+        "NvimTreeEndOfBuffer",
+        "NvimTreeSignColumn",
+    }) do
+        vim.api.nvim_set_hl(0, group, { bg = tree_bg, ctermbg = 239 })
+    end
     -- end
 end
 
@@ -1882,7 +1895,7 @@ add_lazy({
     config = function()
         require("tokyonight").setup({
             styles = {
-                sidebars = "transparent",
+                sidebars = "bg",
                 floats = "transparent",
                 comments = {
                     italic = false,
