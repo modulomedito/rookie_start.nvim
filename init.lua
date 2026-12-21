@@ -674,13 +674,21 @@ vim.api.nvim_create_autocmd("FileType", {
     end,
 })
 
--- Auto-refresh the Git workspace (fugitive + gitgraph) every 30s while the
--- current tab contains a fugitive buffer.
-local git_refresh_group = vim.api.nvim_create_augroup("RkGitRefresh", { clear = true })
+-- Auto-refresh the Git workspace (fugitive + gitgraph) every 5s while the
+-- current tab contains a fugitive buffer. Each tick only queues background
+-- work (refs/status probe + fetch) on the libuv threadpool; the synchronous
+-- redraws run only when a probed signature actually changes, so the UI stays
+-- smooth.
+local git_refresh_group =
+    vim.api.nvim_create_augroup("RkGitRefresh", { clear = true })
 local git_refresh_timer = nil -- timer id, nil means stopped
-local GIT_REFRESH_MS = 30 * 1000
+local GIT_REFRESH_MS = 5 * 1000
 local git_fetch_running = false
-local refresh_git_workspace -- forward declaration (fetch completion redraws)
+local probe_busy = false
+local probe_pending_cwd = nil
+
+local refs_sig = {}
+local status_sig = {}
 
 local function is_ft(buf, ft)
     return vim.api.nvim_buf_is_valid(buf) and vim.bo[buf].filetype == ft
@@ -721,91 +729,238 @@ local function get_git_cmd_parts()
     return vim.split(git_cmd, "%s+", { trimempty = true })
 end
 
--- Fetch remote refs in the background. Silent on failure (e.g. offline).
--- On success, redraw the workspace so the graph picks up new commits, without
--- triggering another fetch (trigger_fetch=false) to avoid a loop.
-local function fetch_repo(cwd)
+local function restore_win_view(win, view)
+    local buf = vim.api.nvim_win_get_buf(win)
+    if vim.api.nvim_buf_is_valid(buf) then
+        local lc = vim.api.nvim_buf_line_count(buf)
+        if view.lnum > lc then
+            view.lnum = lc
+        end
+    end
+    pcall(vim.fn.winrestview, view)
+end
+
+local function tab_has_fugitive(tab)
+    tab = tab or vim.api.nvim_get_current_tabpage()
+    for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
+        if is_fugitive(vim.api.nvim_win_get_buf(win)) then
+            return true
+        end
+    end
+    return false
+end
+
+-- Reload fugitive buffers. Prefer BufReadStatus: it refreshes the status
+-- buffer without firing User FugitiveChanged (which would make rookie_git
+-- synchronously redraw every gitgraph buffer).
+local function reload_fugitive_windows()
+    local tab = vim.api.nvim_get_current_tabpage()
+    local reloaded = false
+    for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
+        if is_fugitive(vim.api.nvim_win_get_buf(win)) then
+            reloaded = true
+            with_win(win, function()
+                local view = vim.fn.winsaveview()
+                local ok = false
+                if
+                    vim.b.fugitive_type == "index"
+                    and vim.fn.exists("*fugitive#BufReadStatus") == 1
+                then
+                    ok = pcall(vim.fn["fugitive#BufReadStatus"], 0)
+                end
+                if not ok and vim.fn.exists("*fugitive#ReloadStatus") == 1 then
+                    ok = pcall(vim.fn["fugitive#ReloadStatus"])
+                end
+                if not ok then
+                    pcall(vim.cmd, "silent edit")
+                end
+                restore_win_view(win, view)
+            end)
+        end
+    end
+    return reloaded
+end
+
+local function redraw_gitgraph_windows()
+    local tab = vim.api.nvim_get_current_tabpage()
+    local redrawn = false
+    for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
+        if is_ft(vim.api.nvim_win_get_buf(win), "gitgraph") then
+            redrawn = true
+            with_win(win, function()
+                local view = vim.fn.winsaveview()
+                local ok = pcall(
+                    require("gitgraph").draw,
+                    {},
+                    { all = true, max_count = 5000 }
+                )
+                if ok then
+                    local b = vim.api.nvim_win_get_buf(win)
+                    if vim.api.nvim_buf_is_valid(b) then
+                        vim.bo[b].modified = false
+                    end
+                    restore_win_view(win, view)
+                end
+            end)
+        end
+    end
+    return redrawn
+end
+
+-- Worker-thread bodies: they run in a separate Lua state (no upvalues), so
+-- all inputs/outputs are plain strings. Creating a process (jobstart/vim.system)
+-- on the Windows main thread costs ~30-40ms; io.popen inside the libuv
+-- threadpool keeps that completely off the UI thread.
+local function git_probe_worker(payload)
+    local nl = payload:find("\n", 1, true) or 0
+    local function run(cmd)
+        local h = io.popen(cmd)
+        if not h then
+            return ""
+        end
+        local out = h:read("*a") or ""
+        h:close()
+        return out
+    end
+    local refs = run(payload:sub(1, nl - 1))
+    local status = run(payload:sub(nl + 1))
+    return tostring(#refs) .. "\n" .. refs .. status
+end
+
+local function git_fetch_worker(cmd)
+    local h = io.popen(cmd)
+    if h then
+        h:read("*a")
+        h:close()
+    end
+    return ""
+end
+
+local function git_shell_prefix(cwd)
+    local parts = get_git_cmd_parts()
+    for i, p in ipairs(parts) do
+        if p:match('[%s"]') then
+            parts[i] = '"' .. p:gsub('"', '\\"') .. '"'
+        end
+    end
+    table.insert(parts, "-C")
+    if cwd:match('[%s"]') then
+        cwd = '"' .. cwd:gsub('"', '\\"') .. '"'
+    end
+    table.insert(parts, cwd)
+    return table.concat(parts, " ")
+end
+
+local function handle_probe_result(result, cwd)
+    if type(result) ~= "string" or not tab_has_fugitive() then
+        return
+    end
+    local nl = result:find("\n", 1, true)
+    if not nl then
+        return
+    end
+    local len = tonumber(result:sub(1, nl - 1)) or 0
+    local refs = result:sub(nl + 1, nl + len)
+    local status = result:sub(nl + len + 1)
+    local updated = false
+    if refs_sig[cwd] ~= refs then
+        refs_sig[cwd] = refs
+        if redraw_gitgraph_windows() then
+            updated = true
+        end
+    end
+    if status_sig[cwd] ~= status then
+        status_sig[cwd] = status
+        if reload_fugitive_windows() then
+            updated = true
+        end
+    end
+    if updated then
+        vim.cmd("redraw")
+    end
+end
+
+local request_probe -- forward declaration
+
+local function start_probe(cwd)
+    local prefix = git_shell_prefix(cwd)
+    local payload = prefix
+        .. " show-ref --head\n"
+        .. prefix
+        .. " --no-optional-locks status --porcelain=v2 --branch --untracked-files=all"
+    local ok = pcall(function()
+        local work = vim.uv.new_work(git_probe_worker, function(result)
+            vim.schedule(function()
+                probe_busy = false
+                handle_probe_result(result, cwd)
+                if probe_pending_cwd ~= nil then
+                    local next_cwd = probe_pending_cwd
+                    probe_pending_cwd = nil
+                    request_probe(next_cwd)
+                end
+            end)
+        end)
+        work:queue(payload)
+    end)
+    if not ok and probe_busy then
+        probe_busy = false
+    end
+end
+
+request_probe = function(cwd)
+    if probe_busy then
+        probe_pending_cwd = cwd
+        return
+    end
+    probe_busy = true
+    start_probe(cwd)
+end
+
+local function request_fetch(cwd)
     if git_fetch_running then
         return
     end
     git_fetch_running = true
-    local cmd = vim.list_extend(get_git_cmd_parts(), { "fetch", "--quiet" })
-    local job = vim.fn.jobstart(cmd, {
-        cwd = cwd,
-        on_exit = function(_, code)
+    local cmd = git_shell_prefix(cwd) .. " fetch --quiet"
+    local ok = pcall(function()
+        local work = vim.uv.new_work(git_fetch_worker, function()
             vim.schedule(function()
                 git_fetch_running = false
-                if code == 0 then
-                    refresh_git_workspace(false)
-                end
+                -- Probe immediately so new refs show up without waiting a tick.
+                request_probe(cwd)
             end)
-        end,
-    })
-    if job <= 0 then
+        end)
+        work:queue(cmd)
+    end)
+    if not ok and git_fetch_running then
         git_fetch_running = false
     end
 end
 
-refresh_git_workspace = function(trigger_fetch)
+local function git_refresh_tick()
     vim.schedule(function()
         local tab = vim.api.nvim_get_current_tabpage()
-        local cwd = vim.fn.getcwd()
-        local has_fugitive = false
-        for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
-            local buf = vim.api.nvim_win_get_buf(win)
-            if is_fugitive(buf) then
-                has_fugitive = true
-                with_win(win, function()
-                    if
-                        vim.fn.exists("*fugitive#ReloadStatus") ~= 1
-                        or not pcall(vim.fn["fugitive#ReloadStatus"])
-                    then
-                        local view = vim.fn.winsaveview()
-                        if pcall(vim.cmd, "silent edit") then
-                            vim.fn.winrestview(view)
-                        end
-                    end
-                end)
-            elseif is_ft(buf, "gitgraph") then
-                with_win(win, function()
-                    local view = vim.fn.winsaveview()
-                    local ok = pcall(require("gitgraph").draw, {}, { all = true, max_count = 5000 })
-                    if ok then
-                        local b = vim.api.nvim_win_get_buf(win)
-                        if vim.api.nvim_buf_is_valid(b) then
-                            vim.bo[b].modified = false
-                        end
-                        pcall(vim.fn.winrestview, view)
-                    end
-                end)
-            end
-        end
-        if not has_fugitive then
+        if not tab_has_fugitive(tab) then
             stop_git_refresh_timer()
+            return
         end
-        -- Force a screen flush. A terminal TUI otherwise defers redraws until
-        -- the next input event, so an unfocused window can look stale even
-        -- though the buffers were already refreshed above.
-        vim.cmd("redraw")
-        if trigger_fetch then
-            fetch_repo(cwd)
-        end
+        local cwd = vim.fn.getcwd()
+        request_fetch(cwd)
+        request_probe(cwd)
     end)
 end
 
 local function sync_git_refresh_timer()
-    local tab = vim.api.nvim_get_current_tabpage()
-    for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
-        if is_fugitive(vim.api.nvim_win_get_buf(win)) then
-            if git_refresh_timer == nil then
-                git_refresh_timer = vim.fn.timer_start(GIT_REFRESH_MS, function()
-                    refresh_git_workspace(true)
-                end, { ["repeat"] = -1 })
-            end
-            return
+    if tab_has_fugitive() then
+        if git_refresh_timer == nil then
+            git_refresh_timer =
+                vim.fn.timer_start(GIT_REFRESH_MS, git_refresh_tick, {
+                    ["repeat"] = -1,
+                })
         end
+    else
+        stop_git_refresh_timer()
     end
-    stop_git_refresh_timer()
 end
 
 vim.api.nvim_create_autocmd({ "BufEnter", "WinEnter", "TabEnter" }, {
