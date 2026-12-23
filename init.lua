@@ -1259,7 +1259,7 @@ add_lazy({ "easymotion/vim-easymotion" })
 add_lazy({
     "hotoo/pangu.vim",
     config = function()
-        vim.g.pangu_rule_fullwidth_punctuation = 0
+        vim.g.pangu_rule_fullwidth_punctuation = 1
     end,
 })
 
