@@ -347,6 +347,14 @@ vim.keymap.set("n", "go", '"0yi):!start <C-r>0<CR>', {
 vim.keymap.set("n", "<leader>yf", ":let @+ = expand('%:p')<CR>", {
     desc = "Copy file full path to system clipboard",
 })
+-- Copy file name with extension
+vim.keymap.set("n", "<leader>ye", ":let @+ = expand('%:t')<CR>", {
+    desc = "Copy file name with extension to system clipboard",
+})
+-- Copy file name without extension
+vim.keymap.set("n", "<leader>yn", ":let @+ = expand('%:t:r')<CR>", {
+    desc = "Copy file name without extension to system clipboard",
+})
 
 -- Date insert
 vim.keymap.set("ia", "xdt", function()
