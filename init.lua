@@ -1000,8 +1000,14 @@ local group_markdown = vim.api.nvim_create_augroup("RkMarkdown", {
 vim.api.nvim_create_autocmd("FileType", {
     group = group_markdown,
     pattern = "markdown",
-    callback = function()
+    callback = function(args)
         vim.opt_local.wrap = false
+        -- cursorcolumn + Treesitter highlighting on wide markdown tables
+        -- makes every cursor move redraw the whole visible column; keep
+        -- legacy syntax (from vim-polyglot) for markdown instead.
+        vim.opt_local.cursorcolumn = false
+        vim.bo[args.buf].indentexpr = ""
+        vim.treesitter.stop(args.buf)
         vim.cmd([[highlight! link @text.emphasis.markdown_inline Normal]])
         vim.cmd([[highlight! link @markup.italic.markdown_inline Normal]])
     end,
@@ -1336,7 +1342,6 @@ add_lazy({
 -- Mardkown Table Wrap
 add_lazy({
     "ice345/markdown-table-wrap.nvim",
-    ft = { "markdown", "quarto", "rmd" },
     opts = {
         auto_preview = false,
     },
@@ -2132,6 +2137,9 @@ add_lazy({
         vim.api.nvim_create_autocmd("FileType", {
             callback = function(args)
                 local buf, filetype = args.buf, args.match
+                if filetype == "markdown" then
+                    return
+                end
                 local language = vim.treesitter.language.get_lang(filetype)
                 if not language then
                     return
