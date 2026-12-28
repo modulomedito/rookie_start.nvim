@@ -1010,6 +1010,29 @@ vim.api.nvim_create_autocmd("FileType", {
         vim.treesitter.stop(args.buf)
         vim.cmd([[highlight! link @text.emphasis.markdown_inline Normal]])
         vim.cmd([[highlight! link @markup.italic.markdown_inline Normal]])
+
+        -- Runtime syntax/html.vim defines htmlTag with start=+<[^/]+, so prose
+        -- like "<= 20ms" opens an unclosed htmlTag that highlights the rest of
+        -- the file as Function (blue). Restrict htmlTag to actual tag names
+        -- starting with an ASCII letter. Register the Syntax autocmd from
+        -- FileType so it runs after synload.vim's s:SynSet().
+        local md_syn_group =
+            vim.api.nvim_create_augroup("RkMarkdownSyntax_" .. args.buf, { clear = true })
+        vim.api.nvim_create_autocmd("Syntax", {
+            group = md_syn_group,
+            buffer = args.buf,
+            callback = function()
+                if vim.bo[args.buf].filetype ~= "markdown" then
+                    return
+                end
+                if vim.fn.hlexists("htmlTag") == 1 then
+                    vim.cmd([[
+                        syntax clear htmlTag
+                        syntax region htmlTag start=+<[a-zA-Z]+ end=+>+ fold contains=htmlTagN,htmlString,htmlArg,htmlValue,htmlTagError,htmlEvent,htmlCssDefinition,@htmlPreproc,@htmlArgCluster
+                    ]])
+                end
+            end,
+        })
     end,
 })
 
