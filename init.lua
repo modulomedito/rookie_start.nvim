@@ -1308,7 +1308,7 @@ add_lazy({
             silent = true,
             desc = "Clear highlighters",
         })
-        vim.keymap.set({ "n" }, "<leader>lh", ":Hi{<CR>", {
+        vim.keymap.set({ "n" }, "<leader>hh", ":Hi{<CR>", {
             silent = true,
             desc = "Left highlighters",
         })
@@ -1316,7 +1316,7 @@ add_lazy({
             silent = true,
             desc = "Right highlighters",
         })
-        vim.keymap.set({ "n" }, "<leader>lH", ":Hi[<CR>", {
+        vim.keymap.set({ "n" }, "<leader>hH", ":Hi[<CR>", {
             silent = true,
             desc = "Left same color highlighters",
         })
@@ -2212,11 +2212,11 @@ add_lazy({
             {
                 "<leader>t",
                 group = "[T]oggle",
-            }, -- Enable gitsigns recommended keymaps first
+            },
             {
                 "<leader>h",
-                group = "Git [H]unk",
-                mode = { "n", "v" },
+                group = "[H]ighlighter",
+                mode = { "n" },
             },
             {
                 "gr",
